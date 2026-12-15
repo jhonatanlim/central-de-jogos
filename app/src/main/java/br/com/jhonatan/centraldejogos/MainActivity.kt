@@ -3,6 +3,7 @@ package br.com.jhonatan.centraldejogos
 import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +21,9 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import java.util.Calendar
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
 
@@ -35,6 +39,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adapter: GameAdapter
     private lateinit var historyAdapter: HistoryAdapter
     private val handler = Handler(Looper.getMainLooper())
+
+    // Escaneamento: uma varredura por vez, com resultado guardado em cache.
+    private val scanExecutor = Executors.newSingleThreadExecutor()
+    private val scanGeneration = AtomicInteger(0)
+    private val iconCache = ConcurrentHashMap<String, Drawable>()
+    private var scanned: Pair<List<AppEntry>, List<AppEntry>>? = null
+    private var showOthers = false
 
     private lateinit var splash: View
     private lateinit var splashBar: ProgressBar
@@ -79,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         setupModeButtons()
         applyMode(currentMode())
 
-        adapter = GameAdapter(emptyList(), ::launchGame, ::onGameLongClick)
+        adapter = GameAdapter(emptyList(), ::launchGame, ::onGameLongClick, ::toggleOthers)
         val gamesRecycler = findViewById<RecyclerView>(R.id.gamesRecycler)
         val glm = GridLayoutManager(this, 3)
         glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
@@ -95,10 +106,7 @@ class MainActivity : AppCompatActivity() {
         historyRecycler.layoutManager = LinearLayoutManager(this)
         historyRecycler.adapter = historyAdapter
 
-        btnRescan.setOnClickListener {
-            scanGames()
-            Toast.makeText(this, "Escaneando jogos instalados...", Toast.LENGTH_SHORT).show()
-        }
+        btnRescan.setOnClickListener { scanGames(announce = true) }
         btnAddGame.setOnClickListener { showAddDialog() }
         findViewById<MaterialButton>(R.id.btnEndSession).setOnClickListener { endSession() }
 
@@ -111,10 +119,13 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateStats()
         updateActiveBanner()
+        // Só atualiza os tempos de jogo a partir do resultado em cache; não escaneia de novo.
+        rebuildList()
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(uiTicker)
+        handler.removeCallbacksAndMessages(null)
+        scanExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -135,6 +146,9 @@ class MainActivity : AppCompatActivity() {
         fade.setAnimationListener(object : android.view.animation.Animation.AnimationListener {
             override fun onAnimationStart(animation: android.view.animation.Animation?) {}
             override fun onAnimationEnd(animation: android.view.animation.Animation?) {
+                // Com fillAfter, é preciso limpar a animação para a splash sumir de verdade
+                // e parar de interceptar os toques na lista.
+                splash.clearAnimation()
                 splash.visibility = View.GONE
             }
 
@@ -194,46 +208,102 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Escaneamento ----------
 
-    private fun scanGames() {
-        Thread {
-            val (games, others) = GameScanner.scan(this)
-            val hidden = Store.getHidden(this)
-            val manual = Store.getManualGames(this)
-                .filter { it.pkg !in hidden }
-                .map { AppEntry(it.pkg, it.label, true, manual = true) }
+    /**
+     * Varre os apps instalados em segundo plano, uma varredura por vez. Os ícones ficam em cache
+     * (só são carregados na primeira vez) e a lista só é redesenhada quando muda de verdade.
+     */
+    private fun scanGames(announce: Boolean = false) {
+        val generation = scanGeneration.incrementAndGet()
+        btnRescan.isEnabled = false
+        btnRescan.text = "Escaneando..."
 
-            val pm = packageManager
-            val iconCache = HashMap<String, android.graphics.drawable.Drawable?>()
-            val all = games + others + manual
-            for (e in all) {
-                try {
-                    iconCache[e.pkg] = pm.getApplicationIcon(e.pkg)
-                } catch (ex: Exception) {
-                    iconCache[e.pkg] = null
+        scanExecutor.execute {
+            val result = try {
+                val detected = GameScanner.scan(this)
+                val pm = packageManager
+                for (e in detected.first + detected.second) {
+                    if (iconCache.containsKey(e.pkg)) continue
+                    try {
+                        iconCache[e.pkg] = pm.getApplicationIcon(e.pkg)
+                    } catch (ex: Exception) {
+                        // sem ícone: o adapter usa o ícone padrão
+                    }
                 }
-            }
-
-            val sessions = Store.getSessions(this)
-            fun playTime(pkg: String) = sessions.filter { it.pkg == pkg }.sumOf { it.end - it.start }
-
-            val visibleGames = (games + manual).filter { it.pkg !in hidden }.distinctBy { it.pkg }
-            val visibleOthers = others.filter { it.pkg !in hidden }
-
-            val items = mutableListOf<ListItem>()
-            if (visibleGames.isNotEmpty()) {
-                items.add(ListItem.Header("Jogos (${visibleGames.size})"))
-                visibleGames.forEach { items.add(ListItem.Game(it, iconCache[it.pkg], playTime(it.pkg))) }
-            }
-            if (visibleOthers.isNotEmpty()) {
-                items.add(ListItem.Header("Outros apps (${visibleOthers.size})"))
-                visibleOthers.forEach { items.add(ListItem.Game(it, iconCache[it.pkg], playTime(it.pkg))) }
+                detected
+            } catch (ex: Exception) {
+                null
             }
 
             runOnUiThread {
-                adapter.update(items)
-                emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                // Se já existe uma varredura mais nova na fila, ela é quem atualiza a tela.
+                if (generation != scanGeneration.get()) return@runOnUiThread
+
+                btnRescan.isEnabled = true
+                btnRescan.text = "Escanear novamente"
+
+                if (result == null) {
+                    Toast.makeText(this, "Não consegui escanear os apps", Toast.LENGTH_SHORT).show()
+                    return@runOnUiThread
+                }
+                scanned = result
+                val gameCount = rebuildList()
+                if (announce) {
+                    Toast.makeText(this, "Escaneamento concluído: $gameCount jogos", Toast.LENGTH_SHORT)
+                        .show()
+                }
             }
-        }.start()
+        }
+    }
+
+    /**
+     * Monta a lista a partir do último escaneamento (em cache), aplicando jogos ocultos,
+     * jogos manuais e tempos de jogo. É barata, então pode rodar sempre que algo mudar.
+     * Devolve a quantidade de jogos visíveis.
+     */
+    private fun rebuildList(): Int {
+        val (games, others) = scanned ?: return 0
+        val hidden = Store.getHidden(this)
+        val manual = Store.getManualGames(this)
+            .filter { it.pkg !in hidden }
+            .map { AppEntry(it.pkg, it.label, true, manual = true) }
+
+        val visibleGames = (games + manual).filter { it.pkg !in hidden }.distinctBy { it.pkg }
+        val gamePkgs = visibleGames.map { it.pkg }.toSet()
+        // Um jogo adicionado manualmente não aparece de novo em "Outros apps".
+        val visibleOthers = others.filter { it.pkg !in hidden && it.pkg !in gamePkgs }
+
+        val playTimes = HashMap<String, Long>()
+        for (s in Store.getSessions(this)) {
+            playTimes[s.pkg] = (playTimes[s.pkg] ?: 0L) + (s.end - s.start)
+        }
+        fun gameItem(e: AppEntry) = ListItem.Game(e, iconCache[e.pkg], playTimes[e.pkg] ?: 0L)
+
+        val items = mutableListOf<ListItem>()
+        if (visibleGames.isNotEmpty()) {
+            items.add(ListItem.Header("Jogos (${visibleGames.size})"))
+            visibleGames.forEach { items.add(gameItem(it)) }
+        }
+        if (visibleOthers.isNotEmpty()) {
+            items.add(
+                ListItem.Header(
+                    "Outros apps (${visibleOthers.size})",
+                    expandable = true,
+                    expanded = showOthers
+                )
+            )
+            // Recolhida por padrão: desenhar todos os apps do aparelho de uma vez deixava o app pesado.
+            if (showOthers) visibleOthers.forEach { items.add(gameItem(it)) }
+        }
+
+        adapter.update(items)
+        emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        return visibleGames.size
+    }
+
+    private fun toggleOthers() {
+        showOthers = !showOthers
+        rebuildList()
     }
 
     // ---------- Abrir jogo e sessão ----------
@@ -265,7 +335,7 @@ class MainActivity : AppCompatActivity() {
         SessionService.stop(this)
         updateStats()
         updateActiveBanner()
-        scanGames()
+        rebuildList()
     }
 
     private fun updateActiveBanner() {
@@ -318,7 +388,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val label = if (name.isEmpty()) pkg else name
                 Store.addManualGame(this, ManualGame(label, pkg))
-                scanGames()
+                rebuildList()
                 Toast.makeText(this, "Jogo adicionado", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancelar", null)
@@ -332,7 +402,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Ocultar da lista") { _, _ ->
                 if (entry.manual) Store.removeManualGame(this, entry.pkg)
                 else Store.hidePackage(this, entry.pkg)
-                scanGames()
+                rebuildList()
                 Toast.makeText(this, "Jogo ocultado da lista", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancelar", null)
