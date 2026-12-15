@@ -1,0 +1,341 @@
+package br.com.jhonatan.centraldejogos
+
+import android.app.AlertDialog
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.LayoutInflater
+import android.view.View
+import android.view.animation.AlphaAnimation
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.button.MaterialButton
+import java.util.Calendar
+
+class MainActivity : AppCompatActivity() {
+
+    data class Mode(val id: String, val accent: Int, val dark: Int)
+
+    private val modes = listOf(
+        Mode("Turbo", 0xFFFF1744.toInt(), 0xFFB71C1C.toInt()),
+        Mode("Equilibrado", 0xFF00B8D4.toInt(), 0xFF006064.toInt()),
+        Mode("Economia", 0xFF00C853.toInt(), 0xFF1B5E20.toInt()),
+        Mode("Foco total", 0xFFFFAB00.toInt(), 0xFFFF6F00.toInt())
+    )
+
+    private lateinit var adapter: GameAdapter
+    private lateinit var historyAdapter: HistoryAdapter
+    private val handler = Handler(Looper.getMainLooper())
+
+    private lateinit var splash: View
+    private lateinit var splashBar: ProgressBar
+    private lateinit var banner: View
+    private lateinit var bannerText: TextView
+    private lateinit var statToday: TextView
+    private lateinit var statWeek: TextView
+    private lateinit var statTotal: TextView
+    private lateinit var modeRow: LinearLayout
+    private lateinit var emptyText: TextView
+    private lateinit var btnRescan: MaterialButton
+    private lateinit var btnAddGame: MaterialButton
+    private lateinit var headerAccent: View
+
+    private var splashHidden = false
+
+    private val uiTicker = object : Runnable {
+        override fun run() {
+            updateActiveBanner()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        splash = findViewById(R.id.splash)
+        splashBar = findViewById(R.id.splashBar)
+        banner = findViewById(R.id.activeBanner)
+        bannerText = findViewById(R.id.bannerText)
+        statToday = findViewById(R.id.statToday)
+        statWeek = findViewById(R.id.statWeek)
+        statTotal = findViewById(R.id.statTotal)
+        modeRow = findViewById(R.id.modeRow)
+        emptyText = findViewById(R.id.emptyText)
+        btnRescan = findViewById(R.id.btnRescan)
+        btnAddGame = findViewById(R.id.btnAddGame)
+        headerAccent = findViewById(R.id.headerAccent)
+
+        setupSplash()
+        setupModeButtons()
+        applyMode(currentMode())
+
+        adapter = GameAdapter(emptyList(), ::launchGame, ::onGameLongClick)
+        val gamesRecycler = findViewById<RecyclerView>(R.id.gamesRecycler)
+        val glm = GridLayoutManager(this, 3)
+        glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int {
+                return if (adapter.getItemViewType(position) == GameAdapter.TYPE_HEADER) 3 else 1
+            }
+        }
+        gamesRecycler.layoutManager = glm
+        gamesRecycler.adapter = adapter
+
+        historyAdapter = HistoryAdapter(emptyList())
+        val historyRecycler = findViewById<RecyclerView>(R.id.historyRecycler)
+        historyRecycler.layoutManager = LinearLayoutManager(this)
+        historyRecycler.adapter = historyAdapter
+
+        btnRescan.setOnClickListener {
+            scanGames()
+            Toast.makeText(this, "Escaneando jogos instalados...", Toast.LENGTH_SHORT).show()
+        }
+        btnAddGame.setOnClickListener { showAddDialog() }
+        findViewById<MaterialButton>(R.id.btnEndSession).setOnClickListener { endSession() }
+
+        scanGames()
+        updateStats()
+        handler.post(uiTicker)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateStats()
+        updateActiveBanner()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(uiTicker)
+        super.onDestroy()
+    }
+
+    // ---------- Tela de inicialização ----------
+
+    private fun setupSplash() {
+        splash.setOnClickListener { hideSplash() }
+        handler.postDelayed({ hideSplash() }, 2200)
+    }
+
+    private fun hideSplash() {
+        if (splashHidden) return
+        splashHidden = true
+        val fade = AlphaAnimation(1f, 0f).apply {
+            duration = 400
+            fillAfter = true
+        }
+        fade.setAnimationListener(object : android.view.animation.Animation.AnimationListener {
+            override fun onAnimationStart(animation: android.view.animation.Animation?) {}
+            override fun onAnimationEnd(animation: android.view.animation.Animation?) {
+                splash.visibility = View.GONE
+            }
+
+            override fun onAnimationRepeat(animation: android.view.animation.Animation?) {}
+        })
+        splash.startAnimation(fade)
+    }
+
+    // ---------- Modos ----------
+
+    private fun currentMode(): Mode {
+        val id = Store.getMode(this)
+        return modes.firstOrNull { it.id == id } ?: modes[0]
+    }
+
+    private fun setupModeButtons() {
+        modeRow.removeAllViews()
+        for (m in modes) {
+            val b = MaterialButton(this).apply {
+                text = m.id
+                textSize = 13f
+                val params = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                params.marginEnd = 8
+                layoutParams = params
+                setOnClickListener {
+                    Store.setMode(this@MainActivity, m.id)
+                    applyMode(m)
+                }
+            }
+            modeRow.addView(b)
+        }
+    }
+
+    private fun applyMode(m: Mode) {
+        window.statusBarColor = m.dark
+        headerAccent.setBackgroundColor(m.accent)
+        btnRescan.backgroundTintList = ColorStateList.valueOf(m.accent)
+        btnAddGame.backgroundTintList = ColorStateList.valueOf(m.accent)
+        splashBar.indeterminateTintList = ColorStateList.valueOf(m.accent)
+        findViewById<MaterialButton>(R.id.btnEndSession).backgroundTintList =
+            ColorStateList.valueOf(m.accent)
+        for (i in 0 until modeRow.childCount) {
+            val b = modeRow.getChildAt(i) as MaterialButton
+            val mode = modes[i]
+            if (mode.id == m.id) {
+                b.backgroundTintList = ColorStateList.valueOf(mode.accent)
+                b.setTextColor(Color.WHITE)
+            } else {
+                b.backgroundTintList = ColorStateList.valueOf(0xFF222838.toInt())
+                b.setTextColor(0xFFCCCCCC.toInt())
+            }
+        }
+    }
+
+    // ---------- Escaneamento ----------
+
+    private fun scanGames() {
+        Thread {
+            val (games, others) = GameScanner.scan(this)
+            val hidden = Store.getHidden(this)
+            val manual = Store.getManualGames(this)
+                .filter { it.pkg !in hidden }
+                .map { AppEntry(it.pkg, it.label, true, manual = true) }
+
+            val pm = packageManager
+            val iconCache = HashMap<String, android.graphics.drawable.Drawable?>()
+            val all = games + others + manual
+            for (e in all) {
+                try {
+                    iconCache[e.pkg] = pm.getApplicationIcon(e.pkg)
+                } catch (ex: Exception) {
+                    iconCache[e.pkg] = null
+                }
+            }
+
+            val sessions = Store.getSessions(this)
+            fun playTime(pkg: String) = sessions.filter { it.pkg == pkg }.sumOf { it.end - it.start }
+
+            val visibleGames = (games + manual).filter { it.pkg !in hidden }.distinctBy { it.pkg }
+            val visibleOthers = others.filter { it.pkg !in hidden }
+
+            val items = mutableListOf<ListItem>()
+            if (visibleGames.isNotEmpty()) {
+                items.add(ListItem.Header("Jogos (${visibleGames.size})"))
+                visibleGames.forEach { items.add(ListItem.Game(it, iconCache[it.pkg], playTime(it.pkg))) }
+            }
+            if (visibleOthers.isNotEmpty()) {
+                items.add(ListItem.Header("Outros apps (${visibleOthers.size})"))
+                visibleOthers.forEach { items.add(ListItem.Game(it, iconCache[it.pkg], playTime(it.pkg))) }
+            }
+
+            runOnUiThread {
+                adapter.update(items)
+                emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }.start()
+    }
+
+    // ---------- Abrir jogo e sessão ----------
+
+    private fun launchGame(entry: AppEntry) {
+        val intent = packageManager.getLaunchIntentForPackage(entry.pkg)
+        if (intent == null) {
+            Toast.makeText(this, "Não consegui abrir ${entry.label}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val active = Store.getActiveSession(this)
+        if (active != null && active.pkg != entry.pkg) {
+            endSession()
+        }
+        SessionService.start(this, entry.pkg, entry.label)
+        startActivity(intent)
+    }
+
+    private fun endSession() {
+        val active = Store.getActiveSession(this) ?: return
+        val end = System.currentTimeMillis()
+        if (end - active.start >= 5000) {
+            Store.addSession(
+                this,
+                GameSession(active.pkg, active.label, active.start, end, active.mode)
+            )
+        }
+        Store.setActiveSession(this, null)
+        SessionService.stop(this)
+        updateStats()
+        updateActiveBanner()
+        scanGames()
+    }
+
+    private fun updateActiveBanner() {
+        val active = Store.getActiveSession(this)
+        if (active == null) {
+            banner.visibility = View.GONE
+            return
+        }
+        banner.visibility = View.VISIBLE
+        val elapsed = System.currentTimeMillis() - active.start
+        bannerText.text = "Jogando agora: ${active.label} • ${formatDuration(elapsed)}"
+    }
+
+    // ---------- Estatísticas ----------
+
+    private fun updateStats() {
+        val sessions = Store.getSessions(this)
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = cal.timeInMillis
+        val weekStart = todayStart - 6L * 24 * 60 * 60 * 1000
+        val today = sessions.filter { it.end >= todayStart }.sumOf { it.end - it.start }
+        val week = sessions.filter { it.end >= weekStart }.sumOf { it.end - it.start }
+        val total = sessions.sumOf { it.end - it.start }
+        statToday.text = formatDuration(today)
+        statWeek.text = formatDuration(week)
+        statTotal.text = formatDuration(total)
+        historyAdapter.update(sessions.sortedByDescending { it.end }.take(15))
+    }
+
+    // ---------- Adicionar / ocultar ----------
+
+    private fun showAddDialog() {
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_add_game, null)
+        val nameInput = view.findViewById<EditText>(R.id.addName)
+        val pkgInput = view.findViewById<EditText>(R.id.addPkg)
+        AlertDialog.Builder(this)
+            .setTitle("Adicionar jogo manualmente")
+            .setView(view)
+            .setPositiveButton("Adicionar") { _, _ ->
+                val name = nameInput.text.toString().trim()
+                val pkg = pkgInput.text.toString().trim()
+                if (pkg.isEmpty()) {
+                    Toast.makeText(this, "Informe o pacote do app", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val label = if (name.isEmpty()) pkg else name
+                Store.addManualGame(this, ManualGame(label, pkg))
+                scanGames()
+                Toast.makeText(this, "Jogo adicionado", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun onGameLongClick(entry: AppEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(entry.label)
+            .setMessage("O que deseja fazer com este jogo?")
+            .setPositiveButton("Ocultar da lista") { _, _ ->
+                if (entry.manual) Store.removeManualGame(this, entry.pkg)
+                else Store.hidePackage(this, entry.pkg)
+                scanGames()
+                Toast.makeText(this, "Jogo ocultado da lista", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+}

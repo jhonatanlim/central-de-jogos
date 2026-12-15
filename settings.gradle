@@ -1,0 +1,20 @@
+pluginManagement {
+    repositories {
+        // Repositório local (offline): dependências pré-baixadas via Maven/curl,
+        // pois a rede do sandbox bloqueia o HttpClient do Gradle.
+        maven { url = uri("/home/hatch/workspace/.m2/repository") }
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        maven { url = uri("/home/hatch/workspace/.m2/repository") }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "Central de Jogos"
+include ':app'
