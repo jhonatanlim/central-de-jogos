@@ -12,14 +12,19 @@ import java.util.Date
 import java.util.Locale
 
 sealed class ListItem {
-    data class Header(val title: String) : ListItem()
+    data class Header(
+        val title: String,
+        val expandable: Boolean = false,
+        val expanded: Boolean = false
+    ) : ListItem()
     data class Game(val entry: AppEntry, val icon: Drawable?, val playTimeMs: Long) : ListItem()
 }
 
 class GameAdapter(
     private var items: List<ListItem>,
     private val onClick: (AppEntry) -> Unit,
-    private val onLongClick: (AppEntry) -> Unit
+    private val onLongClick: (AppEntry) -> Unit,
+    private val onHeaderClick: () -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     companion object {
@@ -28,6 +33,8 @@ class GameAdapter(
     }
 
     fun update(newItems: List<ListItem>) {
+        // Evita redesenhar a lista inteira quando nada mudou.
+        if (newItems == items) return
         items = newItems
         notifyDataSetChanged()
     }
@@ -50,15 +57,26 @@ class GameAdapter(
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val item = items[position]) {
-            is ListItem.Header -> (holder as HeaderVH).bind(item.title)
+            is ListItem.Header -> (holder as HeaderVH).bind(item, onHeaderClick)
             is ListItem.Game -> (holder as GameVH).bind(item, onClick, onLongClick)
         }
     }
 
     class HeaderVH(v: View) : RecyclerView.ViewHolder(v) {
         private val title: TextView = v.findViewById(R.id.headerTitle)
-        fun bind(t: String) {
-            title.text = t
+        fun bind(h: ListItem.Header, onClick: () -> Unit) {
+            val arrow = when {
+                !h.expandable -> ""
+                h.expanded -> "  ▾"
+                else -> "  ▸"
+            }
+            title.text = h.title + arrow
+            if (h.expandable) {
+                itemView.setOnClickListener { onClick() }
+            } else {
+                itemView.setOnClickListener(null)
+                itemView.isClickable = false
+            }
         }
     }
 

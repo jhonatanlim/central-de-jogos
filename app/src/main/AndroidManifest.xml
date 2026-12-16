@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Atualização pelo GitHub: baixar o APK novo e instalar por cima -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Permite listar os apps lançáveis (sem a permissão restrita QUERY_ALL_PACKAGES) -->
     <queries>
         <intent>
@@ -28,6 +32,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <receiver
+            android:name=".InstallReceiver"
+            android:exported="false" />
         <service
             android:name=".SessionService"
             android:exported="false"
