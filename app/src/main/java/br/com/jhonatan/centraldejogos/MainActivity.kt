@@ -47,6 +47,11 @@ class MainActivity : AppCompatActivity() {
     private var scanned: Pair<List<AppEntry>, List<AppEntry>>? = null
     private var showOthers = false
 
+    // Atualização do app (veja Updater.kt)
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private var pendingUpdate: Updater.UpdateInfo? = null
+    private var updateBusy = false
+
     private lateinit var splash: View
     private lateinit var splashBar: ProgressBar
     private lateinit var banner: View
@@ -58,6 +63,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var emptyText: TextView
     private lateinit var btnRescan: MaterialButton
     private lateinit var btnAddGame: MaterialButton
+    private lateinit var btnUpdate: MaterialButton
+    private lateinit var versionText: TextView
     private lateinit var headerAccent: View
 
     private var splashHidden = false
@@ -84,6 +91,8 @@ class MainActivity : AppCompatActivity() {
         emptyText = findViewById(R.id.emptyText)
         btnRescan = findViewById(R.id.btnRescan)
         btnAddGame = findViewById(R.id.btnAddGame)
+        btnUpdate = findViewById(R.id.btnUpdate)
+        versionText = findViewById(R.id.versionText)
         headerAccent = findViewById(R.id.headerAccent)
 
         setupSplash()
@@ -110,6 +119,10 @@ class MainActivity : AppCompatActivity() {
         btnAddGame.setOnClickListener { showAddDialog() }
         findViewById<MaterialButton>(R.id.btnEndSession).setOnClickListener { endSession() }
 
+        versionText.text = "Versão ${Updater.currentVersionName(this)}"
+        btnUpdate.setOnClickListener { onUpdateClicked() }
+        checkForUpdate(silent = true)
+
         scanGames()
         updateStats()
         handler.post(uiTicker)
@@ -126,6 +139,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         scanExecutor.shutdownNow()
+        updateExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -190,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         headerAccent.setBackgroundColor(m.accent)
         btnRescan.backgroundTintList = ColorStateList.valueOf(m.accent)
         btnAddGame.backgroundTintList = ColorStateList.valueOf(m.accent)
+        btnUpdate.backgroundTintList = ColorStateList.valueOf(m.accent)
         splashBar.indeterminateTintList = ColorStateList.valueOf(m.accent)
         findViewById<MaterialButton>(R.id.btnEndSession).backgroundTintList =
             ColorStateList.valueOf(m.accent)
@@ -304,6 +319,96 @@ class MainActivity : AppCompatActivity() {
     private fun toggleOthers() {
         showOthers = !showOthers
         rebuildList()
+    }
+
+    // ---------- Atualização do app ----------
+
+    private fun updateButtonLabel(): String {
+        val info = pendingUpdate
+        return if (info != null) "Atualizar agora (versão ${info.versionCode})" else "Verificar atualização"
+    }
+
+    /** Consulta o GitHub. Com [silent] = true (ao abrir o app) só avisa se houver versão nova. */
+    private fun checkForUpdate(silent: Boolean) {
+        if (updateBusy) return
+        updateBusy = true
+        btnUpdate.isEnabled = false
+        btnUpdate.text = "Verificando..."
+
+        updateExecutor.execute {
+            val result = Updater.fetchLatest(this)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                updateBusy = false
+                btnUpdate.isEnabled = true
+                pendingUpdate = result.info
+                btnUpdate.text = updateButtonLabel()
+                when {
+                    result.info != null -> Toast.makeText(
+                        this, "Nova versão disponível. Toque em Atualizar agora.", Toast.LENGTH_LONG
+                    ).show()
+                    silent -> {}
+                    result.error != null -> Toast.makeText(
+                        this, "Não consegui verificar: ${result.error}", Toast.LENGTH_LONG
+                    ).show()
+                    else -> Toast.makeText(
+                        this, "Você já está na versão mais recente", Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun onUpdateClicked() {
+        if (updateBusy) return
+        val info = pendingUpdate
+        if (info == null) {
+            checkForUpdate(silent = false)
+            return
+        }
+        if (!Updater.canInstall(this)) {
+            Toast.makeText(
+                this,
+                "Permita instalar apps por aqui e toque em Atualizar de novo.",
+                Toast.LENGTH_LONG
+            ).show()
+            startActivity(Updater.installPermissionIntent(this))
+            return
+        }
+        downloadAndInstall(info)
+    }
+
+    private fun downloadAndInstall(info: Updater.UpdateInfo) {
+        updateBusy = true
+        btnUpdate.isEnabled = false
+        btnUpdate.text = "Baixando..."
+
+        updateExecutor.execute {
+            var error: String? = null
+            try {
+                val apk = Updater.download(this, info) { percent ->
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) btnUpdate.text = "Baixando $percent%"
+                    }
+                }
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) btnUpdate.text = "Instalando..."
+                }
+                Updater.install(this, apk)
+            } catch (ex: Exception) {
+                error = ex.message ?: "erro desconhecido"
+            }
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                updateBusy = false
+                btnUpdate.isEnabled = true
+                btnUpdate.text = updateButtonLabel()
+                if (error != null) {
+                    Toast.makeText(this, "Falha na atualização: $error", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     // ---------- Abrir jogo e sessão ----------

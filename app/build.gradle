@@ -3,6 +3,10 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// O GitHub Actions passa o número do build (-PversionCodeOverride=N). Cada build novo tem um
+// versionCode maior, e é isso que o app compara para saber se existe atualização.
+def buildNumber = (project.findProperty('versionCodeOverride') ?: '1').toString().toInteger()
+
 android {
     namespace 'br.com.jhonatan.centraldejogos'
     compileSdk 34
@@ -11,12 +15,28 @@ android {
         applicationId 'br.com.jhonatan.centraldejogos'
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName '1.0'
+        versionCode buildNumber
+        versionName "1.0.${buildNumber}"
+    }
+
+    // Chave fixa: toda versão (local ou do GitHub) usa a mesma assinatura, senão o Android
+    // recusa instalar a atualização por cima. A chave está no repositório de propósito
+    // (app de uso pessoal). Se um dia publicar na Play Store, troque por uma chave secreta.
+    signingConfigs {
+        shared {
+            storeFile file('keystore/central-de-jogos.jks')
+            storePassword 'centraldejogos'
+            keyAlias 'centraldejogos'
+            keyPassword 'centraldejogos'
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig signingConfigs.shared
+        }
         release {
+            signingConfig signingConfigs.shared
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
